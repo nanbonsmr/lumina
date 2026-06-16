@@ -80,6 +80,9 @@ fun EditorScreen(
     var showLayersMenu by remember { mutableStateOf(false) }
     var showHistoryMenu by remember { mutableStateOf(false) }
 
+    var showShareConfirmDialog by remember { mutableStateOf(false) }
+    var shareDescriptionText by remember { mutableStateOf("") }
+
     // Brush drawing temp state
     var brushColor by remember { mutableStateOf(0xFFFF3030.toInt()) }
     var brushSize by remember { mutableFloatStateOf(10f) }
@@ -1563,12 +1566,79 @@ fun EditorScreen(
                             onSuccess = { msg ->
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 viewModel.saveProjectChanges()
-                                onNavigateBack()
+                                showShareConfirmDialog = true
                             },
                             onError = { errMsg ->
                                 Toast.makeText(context, "Export failed: $errMsg", Toast.LENGTH_LONG).show()
                             }
                         )
+                    }
+                )
+            }
+
+            if (showShareConfirmDialog) {
+                AlertDialog(
+                    onDismissRequest = { 
+                        showShareConfirmDialog = false
+                        onNavigateBack()
+                    },
+                    title = { Text("Publish to Lumina Discovery?", color = Color.White, fontWeight = FontWeight.Bold) },
+                    containerColor = SlateGreyDark,
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Your styled photo has been safely exported to your local gallery!\n\nWould you like to share your preset style recipe (exposure, HSL adjustments, and camera frame parameters) with the Lumina Discovery feed so other artists can use this look on their photos?",
+                                color = Color.LightGray,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                            
+                            OutlinedTextField(
+                                value = shareDescriptionText,
+                                onValueChange = { shareDescriptionText = it },
+                                placeholder = { Text("Describe your look... (e.g. Vintage Golden Hour Retro)", color = Color.Gray, fontSize = 12.sp) },
+                                maxLines = 3,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = NeonSkyBlue,
+                                    unfocusedBorderColor = SlateGreyLight,
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                ),
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val activeProj = project
+                                if (activeProj != null) {
+                                    val finalDesc = shareDescriptionText.ifBlank { "A stunning signature style with premium adjustments." }
+                                    viewModel.shareProjectToCommunity(
+                                        project = activeProj,
+                                        desc = finalDesc,
+                                        adjustments = adjustments
+                                    )
+                                    Toast.makeText(context, "Style recipe shared to Discovery feed!", Toast.LENGTH_SHORT).show()
+                                }
+                                showShareConfirmDialog = false
+                                onNavigateBack()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberGold)
+                        ) {
+                            Text("SHARE RECIPE STYLE", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                showShareConfirmDialog = false
+                                onNavigateBack()
+                            }
+                        ) {
+                            Text("NO THANKS", color = Color.White, fontSize = 11.sp)
+                        }
                     }
                 )
             }

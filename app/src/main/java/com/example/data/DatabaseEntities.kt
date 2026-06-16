@@ -35,7 +35,8 @@ data class CommunityPost(
     val likesCount: Int = 24,
     val commentsCount: Int = 3,
     val isLiked: Boolean = false,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val adjustments: PhotoAdjustments = PhotoAdjustments()
 )
 
 @Entity(tableName = "albums")

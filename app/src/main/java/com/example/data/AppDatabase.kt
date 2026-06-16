@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 
 @Database(
     entities = [EditingProject::class, CustomPreset::class, CommunityPost::class, Album::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(AppTypeConverters::class)

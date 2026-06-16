@@ -4,7 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 
-class PhotoRepository(private val db: AppDatabase) {
+class PhotoRepository(val db: AppDatabase) {
 
     val allProjects: Flow<List<EditingProject>> = db.projectDao().getAllProjects()
     val favoriteProjects: Flow<List<EditingProject>> = db.projectDao().getFavoriteProjects()

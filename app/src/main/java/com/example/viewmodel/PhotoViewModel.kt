@@ -119,6 +119,9 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
         FirebaseSyncService.checkAndInitialize(application)
         viewModelScope.launch {
             repository.seedMockDataIfEmpty()
+            // Pull the latest custom shared style recipes from Firestore
+            FirebaseSyncService.syncDiscoveryFeedFromCloud(repository)
+            refreshTrendingFeed()
         }
     }
 
@@ -153,7 +156,7 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Start editing a photo from a custom sample url, loaded resource or photo raw data file.
      */
-    fun startEditingWithSample(imageUrl: String, title: String) {
+    fun startEditingWithSample(imageUrl: String, title: String, initialAdjustments: PhotoAdjustments = PhotoAdjustments()) {
         viewModelScope.launch {
             _isProcessing.value = true
             try {
@@ -161,16 +164,17 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
                 val newProj = EditingProject(
                     title = title,
                     originalUri = imageUrl,
-                    lastModified = System.currentTimeMillis()
+                    lastModified = System.currentTimeMillis(),
+                    adjustments = initialAdjustments
                 )
                 val idLong = repository.insertProject(newProj)
                 val insertedProj = newProj.copy(id = idLong.toInt())
                 
                 _activeProject.value = insertedProj
-                _currentAdjustments.value = PhotoAdjustments()
+                _currentAdjustments.value = initialAdjustments
                 undoList.clear()
                 redoList.clear()
-                _historyList.value = listOf(HistoryEntry(description = "Imported", adjustments = PhotoAdjustments()))
+                _historyList.value = listOf(HistoryEntry(description = "Imported (with Style Recipe)", adjustments = initialAdjustments))
                 _activeHistoryIndex.value = 0
                 updateUndoRedoStates()
 
@@ -192,7 +196,7 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Load an Android photo Uri using ContentResolver.
      */
-    fun startEditingWithUri(context: Context, uri: Uri) {
+    fun startEditingWithUri(context: Context, uri: Uri, initialAdjustments: PhotoAdjustments = PhotoAdjustments()) {
         viewModelScope.launch {
             _isProcessing.value = true
             try {
@@ -201,16 +205,17 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
                 val newProj = EditingProject(
                     title = name,
                     originalUri = uri.toString(),
-                    lastModified = System.currentTimeMillis()
+                    lastModified = System.currentTimeMillis(),
+                    adjustments = initialAdjustments
                 )
                 val idLong = repository.insertProject(newProj)
                 val insertedProj = newProj.copy(id = idLong.toInt())
                 
                 _activeProject.value = insertedProj
-                _currentAdjustments.value = PhotoAdjustments()
+                _currentAdjustments.value = initialAdjustments
                 undoList.clear()
                 redoList.clear()
-                _historyList.value = listOf(HistoryEntry(description = "Imported", adjustments = PhotoAdjustments()))
+                _historyList.value = listOf(HistoryEntry(description = "Imported (with Style Recipe)", adjustments = initialAdjustments))
                 _activeHistoryIndex.value = 0
                 updateUndoRedoStates()
 
@@ -526,6 +531,46 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Community feed methods
+    private val _activePostComments = MutableStateFlow<List<String>>(emptyList())
+    val activePostComments = _activePostComments.asStateFlow()
+
+    private var commentsRegistration: com.google.firebase.firestore.ListenerRegistration? = null
+
+    fun observeCommentsForPost(post: CommunityPost) {
+        commentsRegistration?.remove()
+        val docId = FirebaseSyncService.getGlobalPostId(post)
+        val fs = FirebaseSyncService.getFirestore()
+        if (fs == null) {
+            _activePostComments.value = emptyList()
+            return
+        }
+        
+        commentsRegistration = fs.collection("discovery_posts")
+            .document(docId)
+            .collection("comments")
+            .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.ASCENDING)
+            .addSnapshotListener { snapshot, e ->
+                if (e != null) {
+                    android.util.Log.w("PhotoViewModel", "Listen to comments failed.", e)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    val list = snapshot.documents.mapNotNull { doc ->
+                        val author = doc.getString("author")?.substringBefore("@") ?: "LuminaArtist"
+                        val text = doc.getString("commentText") ?: ""
+                        if (text.isNotBlank()) "$author: $text" else null
+                    }
+                    _activePostComments.value = list
+                }
+            }
+    }
+
+    fun stopObservingComments() {
+        commentsRegistration?.remove()
+        commentsRegistration = null
+        _activePostComments.value = emptyList()
+    }
+
     fun toggleLikePost(post: CommunityPost) {
         viewModelScope.launch {
             val updated = post.copy(
@@ -533,6 +578,7 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
                 likesCount = if (post.isLiked) post.likesCount - 1 else post.likesCount + 1
             )
             repository.updatePost(updated)
+            FirebaseSyncService.toggleLikeOnCloud(updated)
         }
     }
 
@@ -540,7 +586,27 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
          viewModelScope.launch {
              val updated = post.copy(commentsCount = post.commentsCount + 1)
              repository.updatePost(updated)
+             FirebaseSyncService.addCommentToCloud(updated, text)
          }
+    }
+
+    fun refreshDiscoveryFeed() {
+        FirebaseSyncService.syncDiscoveryFeedFromCloud(repository)
+        refreshTrendingFeed()
+    }
+
+    private val _trendingFeed = MutableStateFlow<List<CommunityPost>>(emptyList())
+    val trendingFeed = _trendingFeed.asStateFlow()
+
+    private val _isTrendingLoading = MutableStateFlow(false)
+    val isTrendingLoading = _isTrendingLoading.asStateFlow()
+
+    fun refreshTrendingFeed() {
+        _isTrendingLoading.value = true
+        FirebaseSyncService.fetchTrendingStylesFromCloud { posts ->
+            _trendingFeed.value = posts
+            _isTrendingLoading.value = false
+        }
     }
 
     // Batch Presets
@@ -579,20 +645,22 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
         FirebaseSyncService.saveProfileToCloud(newName, userPlan.value, communitySharedCount.value)
     }
 
-    fun shareProjectToCommunity(project: EditingProject, desc: String) {
+    fun shareProjectToCommunity(project: EditingProject, desc: String, adjustments: PhotoAdjustments) {
         viewModelScope.launch {
-            val user = "Creator_" + (System.currentTimeMillis() % 1000)
+            val user = artistName.value.ifBlank { "Creator_" + (System.currentTimeMillis() % 1000) }
             val newPost = CommunityPost(
                 username = user,
-                presetNameUsed = "Custom Edit",
+                presetNameUsed = if (adjustments.frameType != "NONE") adjustments.frameTitle.ifBlank { "Creative Frame" } else "Lumina Custom Recipe",
                 originalImageUrl = project.originalUri,
                 editedImageUrl = project.originalUri,
                 description = desc,
                 likesCount = 1,
                 commentsCount = 0,
-                isLiked = false
+                isLiked = false,
+                adjustments = adjustments
             )
             repository.insertPost(newPost)
+            FirebaseSyncService.sharePostToCloud(newPost)
             FirebaseSyncService.saveProfileToCloud(artistName.value, userPlan.value, communitySharedCount.value + 1)
         }
     }

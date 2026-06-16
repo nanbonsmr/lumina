@@ -147,9 +147,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 ActiveScreen.COMMUNITY -> CommunityScreen(
                                     viewModel = viewModel,
-                                    onUsePreset = { recipeName ->
-                                        // Copy recipe settings over to base editing workspace in editor
-                                        viewModel.startEditingWithSample(PhotoViewModel.SAMPLE_1, "Recipe Practice")
+                                    onUseStyle = {
                                         currentScreen = ActiveScreen.EDITOR
                                     }
                                 )

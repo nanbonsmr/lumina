@@ -11,9 +11,15 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.example.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 
 object FirebaseSyncService {
     private const val TAG = "FirebaseSyncService"
+    
+    private val serviceScope = CoroutineScope(Dispatchers.IO)
     
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized = _isInitialized.asStateFlow()
@@ -309,4 +315,252 @@ object FirebaseSyncService {
                 }
         }
     }
+
+    fun getFirestore(): FirebaseFirestore? = firestore
+
+    fun getGlobalPostId(post: CommunityPost): String {
+        return when (post.username) {
+            "Alex.Vanguard.Capture" -> "seed1"
+            "Sophie_Lumiere" -> "seed2"
+            "RoamWithJared" -> "seed3"
+            else -> "post_${post.username.replace(" ", "_")}_${post.timestamp}"
+        }
+    }
+
+    fun sharePostToCloud(post: CommunityPost) {
+        val fs = firestore ?: return
+        val docId = getGlobalPostId(post)
+        val adjustmentsJson = try {
+            adjustmentsAdapter.toJson(post.adjustments)
+        } catch (e: Exception) {
+            "{}"
+        }
+        val data = hashMapOf(
+            "username" to post.username,
+            "presetNameUsed" to post.presetNameUsed,
+            "originalImageUrl" to post.originalImageUrl,
+            "editedImageUrl" to post.editedImageUrl,
+            "description" to post.description,
+            "likesCount" to post.likesCount,
+            "commentsCount" to post.commentsCount,
+            "timestamp" to post.timestamp,
+            "adjustmentsJson" to adjustmentsJson
+        )
+        fs.collection("discovery_posts")
+            .document(docId)
+            .set(data)
+            .addOnSuccessListener {
+                Log.d(TAG, "Successfully shared post to Firestore: $docId")
+            }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "Failed to share post to Firestore: ${e.message}")
+            }
+    }
+
+    fun toggleLikeOnCloud(post: CommunityPost) {
+        val fs = firestore ?: return
+        val docId = getGlobalPostId(post)
+        fs.collection("discovery_posts")
+            .document(docId)
+            .update("likesCount", post.likesCount)
+            .addOnSuccessListener {
+                Log.d(TAG, "Successfully updated likes on Cloud: $docId")
+            }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "Failed to update likes on Cloud: ${e.message}")
+            }
+    }
+
+    fun addCommentToCloud(post: CommunityPost, text: String) {
+        val fs = firestore ?: return
+        val docId = getGlobalPostId(post)
+        val currentAuthor = auth?.currentUser?.email?.ifBlank { "LuminaArtist" } ?: "Anonymous Artist"
+        
+        val commentData = hashMapOf(
+            "author" to currentAuthor,
+            "commentText" to text,
+            "timestamp" to System.currentTimeMillis()
+        )
+        
+        fs.collection("discovery_posts")
+            .document(docId)
+            .collection("comments")
+            .add(commentData)
+            .addOnSuccessListener {
+                Log.d(TAG, "Comment successfully added to Cloud")
+                fs.collection("discovery_posts")
+                    .document(docId)
+                    .update("commentsCount", post.commentsCount)
+            }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "Failed to add comment to Cloud: ${e.message}")
+            }
+    }
+
+    fun syncDiscoveryFeedFromCloud(repository: PhotoRepository, onComplete: (() -> Unit)? = null) {
+        val fs = firestore ?: return
+        Log.d(TAG, "Starting discovery posts sync from Firestore cloud...")
+        fs.collection("discovery_posts")
+            .get()
+            .addOnSuccessListener { snapshot ->
+                if (snapshot.isEmpty) {
+                    Log.d(TAG, "Discovery post collection empty. Outward seeding initial templates...")
+                    val seedPosts = listOf(
+                        CommunityPost(
+                            username = "Alex.Vanguard.Capture",
+                            presetNameUsed = "Cinematic Orange & Teal",
+                            originalImageUrl = "https://images.unsplash.com/photo-1542291026-7eec264c27ff",
+                            editedImageUrl = "https://images.unsplash.com/photo-1542291026-7eec264c27ff",
+                            description = "Chasing neon highlights and warm asphalt in high-contrast urban twilight. Applied Cinematic Orange & Teal overlay.",
+                            likesCount = 342,
+                            commentsCount = 18,
+                            isLiked = false
+                        ),
+                        CommunityPost(
+                            username = "Sophie_Lumiere",
+                            presetNameUsed = "Vibrant Portrait",
+                            originalImageUrl = "https://images.unsplash.com/photo-1534528741775-53994a69daeb",
+                            editedImageUrl = "https://images.unsplash.com/photo-1534528741775-53994a69daeb",
+                            description = "Soft studio lighting combined with warm dynamic skin tones. Retouched and boosted saturation slightly.",
+                            likesCount = 789,
+                            commentsCount = 52,
+                            isLiked = true
+                        ),
+                        CommunityPost(
+                            username = "RoamWithJared",
+                            presetNameUsed = "Classic Film Grain",
+                            originalImageUrl = "https://images.unsplash.com/photo-1506744038136-46273834b3fb",
+                            editedImageUrl = "https://images.unsplash.com/photo-1506744038136-46273834b3fb",
+                            description = "Glacier national park at dawn with analog grain and faded shadows. Gives that retro disposable camera vibe.",
+                            likesCount = 512,
+                            commentsCount = 31,
+                            isLiked = false
+                        )
+                    )
+                    seedPosts.forEach { p ->
+                        sharePostToCloud(p)
+                    }
+                    onComplete?.invoke()
+                } else {
+                    serviceScope.launch {
+                        try {
+                            val localFeed = repository.db.communityDao().getFeed().first()
+                            snapshot.documents.forEach { doc ->
+                                val username = doc.getString("username") ?: "Unknown Creator"
+                                val presetNameUsed = doc.getString("presetNameUsed") ?: "Creative Adjustments"
+                                val originalImageUrl = doc.getString("originalImageUrl") ?: ""
+                                val editedImageUrl = doc.getString("editedImageUrl") ?: ""
+                                val description = doc.getString("description") ?: ""
+                                val likesCount = doc.getLong("likesCount")?.toInt() ?: 0
+                                val commentsCount = doc.getLong("commentsCount")?.toInt() ?: 0
+                                val timestamp = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                                val adjJson = doc.getString("adjustmentsJson") ?: "{}"
+                                val adjustments = try {
+                                    adjustmentsAdapter.fromJson(adjJson) ?: PhotoAdjustments()
+                                } catch (e: Exception) {
+                                    PhotoAdjustments()
+                                }
+
+                                val matching = localFeed.find { getGlobalPostId(it) == doc.id }
+                                if (matching != null) {
+                                    val updated = matching.copy(
+                                        likesCount = likesCount,
+                                        commentsCount = commentsCount,
+                                        presetNameUsed = presetNameUsed,
+                                        description = description,
+                                        adjustments = adjustments
+                                    )
+                                    repository.updatePost(updated)
+                                } else {
+                                    val newPost = CommunityPost(
+                                        username = username,
+                                        presetNameUsed = presetNameUsed,
+                                        originalImageUrl = originalImageUrl,
+                                        editedImageUrl = editedImageUrl,
+                                        description = description,
+                                        likesCount = likesCount,
+                                        commentsCount = commentsCount,
+                                        isLiked = false,
+                                        timestamp = timestamp,
+                                        adjustments = adjustments
+                                    )
+                                    repository.insertPost(newPost)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error matching/inserting community posts: ${e.message}")
+                        }
+                    }
+                    onComplete?.invoke()
+                }
+            }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "Error fetching discovery posts from Cloud: ${e.message}")
+                onComplete?.invoke()
+            }
+    }
+
+    fun fetchTrendingStylesFromCloud(onResult: (List<CommunityPost>) -> Unit) {
+        val fs = firestore ?: run {
+            onResult(emptyList())
+            return
+        }
+        val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 60 * 60 * 1000L
+        Log.d(TAG, "Querying trending posts from Firestore since timestamp: $sevenDaysAgo")
+        
+        fs.collection("discovery_posts")
+            .whereGreaterThanOrEqualTo("timestamp", sevenDaysAgo)
+            .get()
+            .addOnSuccessListener { snapshot ->
+                if (snapshot.isEmpty) {
+                    onResult(emptyList())
+                    return@addOnSuccessListener
+                }
+                
+                val parsedList = snapshot.documents.mapNotNull { doc ->
+                    try {
+                        val username = doc.getString("username") ?: "Unknown Creator"
+                        val presetNameUsed = doc.getString("presetNameUsed") ?: "Creative Adjustments"
+                        val originalImageUrl = doc.getString("originalImageUrl") ?: ""
+                        val editedImageUrl = doc.getString("editedImageUrl") ?: ""
+                        val description = doc.getString("description") ?: ""
+                        val likesCount = doc.getLong("likesCount")?.toInt() ?: 0
+                        val commentsCount = doc.getLong("commentsCount")?.toInt() ?: 0
+                        val timestamp = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        val adjJson = doc.getString("adjustmentsJson") ?: "{}"
+                        val adjustments = try {
+                            adjustmentsAdapter.fromJson(adjJson) ?: PhotoAdjustments()
+                        } catch (e: Exception) {
+                            PhotoAdjustments()
+                        }
+
+                        CommunityPost(
+                            id = doc.id.hashCode(),
+                            username = username,
+                            presetNameUsed = presetNameUsed,
+                            originalImageUrl = originalImageUrl,
+                            editedImageUrl = editedImageUrl,
+                            description = description,
+                            likesCount = likesCount,
+                            commentsCount = commentsCount,
+                            isLiked = false,
+                            timestamp = timestamp,
+                            adjustments = adjustments
+                        )
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error parsing post ${doc.id}: ${e.message}")
+                        null
+                    }
+                }
+                
+                // Sort by likes count descending first
+                val rankedList = parsedList.sortedByDescending { it.likesCount }
+                onResult(rankedList)
+            }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "Failed to fetch trending posts: ${e.message}")
+                onResult(emptyList())
+            }
+    }
 }
+

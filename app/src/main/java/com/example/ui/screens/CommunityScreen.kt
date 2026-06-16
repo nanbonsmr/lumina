@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -17,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,18 +40,42 @@ import com.example.ui.theme.MutedAsh
 @Composable
 fun CommunityScreen(
     viewModel: PhotoViewModel,
-    onUsePreset: (String) -> Unit
+    onUseStyle: () -> Unit
 ) {
+    val context = LocalContext.current
     val posts by viewModel.communityFeed.collectAsState(initial = emptyList())
+    val trendingPosts by viewModel.trendingFeed.collectAsState(initial = emptyList())
+    val isTrendingLoading by viewModel.isTrendingLoading.collectAsState()
+    var activeTab by remember { mutableStateOf(0) } // 0 = ALL, 1 = TRENDING (7D)
+
     var selectedPostForComments by remember { mutableStateOf<CommunityPost?>(null) }
     var commentText by remember { mutableStateOf("") }
     
-    // Simple custom local state to track mock comments on selected post
-    val localCommentsMap = remember {
-        mutableStateMapOf<Int, List<String>>().apply {
-            put(1, listOf("Stunning tones! Love the greens", "Is this taken on Sony?", "Wow, incredible composition"))
-            put(2, listOf("Incredible highlights", "This is gorgeous, downloading preset right now!", "Vibrance is perfect"))
-            put(3, listOf("Analog grain looks super moody", "Love it! Great job!"))
+    var activePostForUse by remember { mutableStateOf<CommunityPost?>(null) }
+
+    val photoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                val post = activePostForUse
+                if (post != null) {
+                    viewModel.startEditingWithUri(context, uri, post.adjustments)
+                    Toast.makeText(context, "Style recipe applied to your photo!", Toast.LENGTH_SHORT).show()
+                    onUseStyle()
+                }
+            }
+            activePostForUse = null
+        }
+    )
+
+    val comments by viewModel.activePostComments.collectAsState()
+
+    LaunchedEffect(selectedPostForComments) {
+        val post = selectedPostForComments
+        if (post != null) {
+            viewModel.observeCommentsForPost(post)
+        } else {
+            viewModel.stopObservingComments()
         }
     }
 
@@ -85,21 +113,156 @@ fun CommunityScreen(
                     )
                 }
 
-                Icon(
-                    imageVector = Icons.Default.ConnectWithoutContact,
-                    contentDescription = "Community",
-                    tint = AmberGold,
-                    modifier = Modifier.size(28.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            viewModel.refreshDiscoveryFeed()
+                            Toast.makeText(context, "Sighting Lumina-Cloud style recipes...", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Sync Cloud Styles",
+                            tint = NeonSkyBlue,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.ConnectWithoutContact,
+                        contentDescription = "Community",
+                        tint = AmberGold,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
 
+            // Beautiful Selection Tabs (All vs. Trending 7 Days)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .background(SlateGreyDark, RoundedCornerShape(12.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Tab 0: All Recipes
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (activeTab == 0) NeonSkyBlue else Color.Transparent)
+                        .clickable { activeTab = 0 }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = if (activeTab == 0) Color.Black else Color.LightGray,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "ALL RECIPES",
+                            color = if (activeTab == 0) Color.Black else Color.LightGray,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+
+                // Tab 1: Trending Over Last 7 Days
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (activeTab == 1) AmberGold else Color.Transparent)
+                        .clickable { 
+                            activeTab = 1
+                            viewModel.refreshTrendingFeed()
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TrendingUp,
+                            contentDescription = null,
+                            tint = if (activeTab == 1) Color.Black else Color.LightGray,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "TRENDING 7D",
+                            color = if (activeTab == 1) Color.Black else Color.LightGray,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
             // Feed List
-            if (posts.isEmpty()) {
+            val displayedPosts = if (activeTab == 0) posts else trendingPosts
+            val isLoading = if (activeTab == 0) posts.isEmpty() else isTrendingLoading
+
+            if (isLoading) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = AmberGold)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(color = if (activeTab == 0) NeonSkyBlue else AmberGold)
+                        Text(
+                            text = if (activeTab == 0) "Sighting Lumina-Cloud style recipes..." else "Ranking style trendsetters over the last 7 days...",
+                            color = MutedAsh,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            } else if (displayedPosts.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudQueue,
+                            contentDescription = null,
+                            tint = MutedAsh,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Text(
+                            text = "No trending style posts yet in the last 7 days.",
+                            color = Color.LightGray,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp
+                        )
+                        Button(
+                            onClick = { viewModel.refreshTrendingFeed() },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberGold)
+                        ) {
+                            Text("REFRESH", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -107,13 +270,13 @@ fun CommunityScreen(
                     contentPadding = PaddingValues(bottom = 120.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(posts, key = { it.id }) { post ->
+                    items(displayedPosts, key = { it.id }) { post ->
                         PostCardItem(
                             post = post,
                             onToggleLike = { viewModel.toggleLikePost(post) },
                             onCommentClicked = { selectedPostForComments = post },
                             onUsePreset = {
-                                onUsePreset(post.presetNameUsed)
+                                activePostForUse = post
                             }
                         )
                     }
@@ -121,10 +284,71 @@ fun CommunityScreen(
             }
         }
 
+        if (activePostForUse != null) {
+            val post = activePostForUse!!
+            AlertDialog(
+                onDismissRequest = { activePostForUse = null },
+                title = { Text("Use Style of @${post.username}", color = Color.White, fontWeight = FontWeight.Bold) },
+                containerColor = SlateGreyDark,
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Apply this artist's signature workspace adjustments (${post.presetNameUsed}) to your own photo. Select your source photo:",
+                            color = Color.LightGray,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                photoLauncher.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonSkyBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("CHOOSE FROM GALLERY", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                val sampleUrl = if (post.originalImageUrl.isNotBlank()) post.originalImageUrl else PhotoViewModel.SAMPLE_1
+                                viewModel.startEditingWithSample(sampleUrl, "Recipe Demo", post.adjustments)
+                                Toast.makeText(context, "Applied style to demo sample successfully!", Toast.LENGTH_SHORT).show()
+                                activePostForUse = null
+                                onUseStyle()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("TEST WITH SAMPLE IMAGE", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { activePostForUse = null }) {
+                        Text("CANCEL", color = Color.White, fontSize = 11.sp)
+                    }
+                }
+            )
+        }
+
         // Beautiful glassmorphism sliding Bottom Sheet for Comments drawer
         if (selectedPostForComments != null) {
             val post = selectedPostForComments!!
-            val comments = localCommentsMap[post.id] ?: emptyList()
 
             Surface(
                 color = SlateGreyDark,
@@ -166,21 +390,25 @@ fun CommunityScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        comments.forEach { comment ->
+                        comments.forEach { rawComment ->
+                            val parts = rawComment.split(": ", limit = 2)
+                            val commenterName = parts.getOrNull(0) ?: "LuminaArtist"
+                            val commentBody = parts.getOrNull(1) ?: rawComment
+
                             Row(verticalAlignment = Alignment.Top) {
                                 Box(
                                     modifier = Modifier
                                         .size(28.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Gray),
+                                        .background(NeonSkyBlue),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Person, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Text("LuminaEditorUser", fontSize = 11.sp, color = NeonSkyBlue, fontWeight = FontWeight.Bold)
-                                    Text(comment, fontSize = 13.sp, color = Color.White)
+                                    Text(commenterName, fontSize = 11.sp, color = AmberGold, fontWeight = FontWeight.Bold)
+                                    Text(commentBody, fontSize = 13.sp, color = Color.White)
                                 }
                             }
                         }
@@ -211,8 +439,6 @@ fun CommunityScreen(
                         IconButton(
                             onClick = {
                                 if (commentText.isNotBlank()) {
-                                    val nextList = comments + commentText
-                                    localCommentsMap[post.id] = nextList
                                     viewModel.addCommentToPost(post, commentText)
                                     commentText = ""
                                 }
