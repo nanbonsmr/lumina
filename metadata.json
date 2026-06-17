@@ -1,5 +1,5 @@
 {
-  "name": "Pro Photo Editor",
+  "name": "LUMINA",
   "description": "A professional photo editor with manual controls, filters, HSL adjustments, blur tools, retouch, crop, drawing layers, text, batch processing, and albums.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
